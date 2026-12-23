@@ -1,0 +1,9 @@
+MYMONEY — DIRECT-OPEN VERSION
+
+1. Extract this ZIP.
+2. Open the student-money-companion folder.
+3. Double-click index.html.
+4. It should open directly in Chrome or Edge. No Python, terminal, server, or Antigravity account is required.
+
+The index.html file now contains the app's CSS and JavaScript in one self-contained page.
+The js/ folder and other original project files are retained as source files.

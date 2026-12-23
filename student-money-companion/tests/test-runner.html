@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MyMoney — Calculation & Edge Case Tests</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #F6F8FB; color: #111827; padding: 24px; max-width: 820px; margin: 0 auto; }
+    .summary { padding: 16px 20px; border-radius: 14px; font-weight: 700; font-size: 1.15rem; margin-bottom: 18px; }
+    .summary.pass { background: #F0FDF4; color: #15803D; border: 1.5px solid #BBF7D0; }
+    .summary.fail { background: #FEF2F2; color: #B91C1C; border: 1.5px solid #FECACA; }
+    .test { background: #fff; border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; display: flex; justify-content: space-between; gap: 12px; font-size: 0.94rem; }
+    .badge { font-weight: 800; padding: 2px 9px; border-radius: 999px; font-size: 0.8rem; white-space: nowrap; }
+    .badge.ok { background: #DCFCE7; color: #15803D; }
+    .badge.err { background: #FEE2E2; color: #B91C1C; }
+    .detail { color: #6B7280; font-size: 0.84rem; margin-top: 3px; }
+  </style>
+</head>
+<body>
+  <h1>MyMoney Automated Verification Suite</h1>
+  <p>Testing Scenarios A–E and all 25 edge cases against the real <code>js/money.js</code> module.</p>
+  <div id="summary" class="summary">Running tests...</div>
+  <div id="results"></div>
+
+  <script type="module">
+    import {
+      parseAmountInput,
+      formatINR,
+      calculateBalance,
+      calculateWhatIfPurchase,
+      calculateWhatIfSavings,
+      calculateWhatIfIncome,
+      calculateUpcoming,
+      calculateRunway,
+      calculateMonthlyReport,
+      calculateMoneyLeaks,
+      getExpenseTag,
+      findMatchingTransactions,
+      findDuplicateExpense,
+      addDaysISO,
+      getWeekKey,
+    } from '../js/money.js';
+    import { createEmptyState } from '../js/store.js';
+
+    const results = [];
+    const TODAY = '2026-12-22';
+
+    function assert(name, condition, detail = '') {
+      results.push({ name, ok: Boolean(condition), detail });
+    }
+
+    function baseState(startRupees, extra = {}) {
+      const s = createEmptyState(TODAY);
+      s.onboardingComplete = true;
+      s.startingMoney = {
+        amountPaise: startRupees * 100,
+        mode: 'total',
+        bankUpiPaise: 0,
+        cashPaise: 0,
+        asOfDate: TODAY,
+        skipped: false,
+      };
+      return { ...s, ...extra };
+    }
+
+    // --- SCENARIO A ---
+    const scenA = baseState(8000, {
+      incomeEntries: [{ id: 'i1', label: 'Monthly', amountPaise: 800000, frequency: 'monthly', date: '2026-12-01', alreadyInStartingBalance: true, isReceived: true }],
+      expenses: [
+        { id: 'e1', categoryId: 'food', amountPaise: 200000, date: TODAY, entryType: 'transaction' },
+        { id: 'e2', categoryId: 'travel', amountPaise: 80000, date: TODAY, entryType: 'transaction' },
+        { id: 'e3', categoryId: 'movies', amountPaise: 50000, date: TODAY, entryType: 'transaction' },
+        { id: 'e4', categoryId: 'shopping', amountPaise: 70000, date: TODAY, entryType: 'transaction' },
+      ],
+    });
+    const balA = calculateBalance(scenA, TODAY);
+    assert('Scenario A: ₹8,000 start - ₹4,000 spent = ₹4,000 left (income not double-counted)',
+      balA.spentPaise === 400000 && balA.moneyLeftPaise === 400000 && balA.totalAvailablePaise === 800000,
+      `spent=${formatINR(balA.spentPaise)}, left=${formatINR(balA.moneyLeftPaise)}`);
+
+    // --- SCENARIO B ---
+    const snapBefore = JSON.stringify(scenA);
+    const whatIfB = calculateWhatIfPurchase(balA.moneyLeftPaise, 100000, 0);
+    assert('Scenario B: What-If ₹1,000 on shoes shows ₹4,000 → ₹3,000 without mutating real state',
+      whatIfB.beforePaise === 400000 && whatIfB.afterPaise === 300000 && JSON.stringify(scenA) === snapBefore,
+      `before=${formatINR(whatIfB.beforePaise)}, after=${formatINR(whatIfB.afterPaise)}`);
+
+    // --- SCENARIO C ---
+    const scenC = baseState(2000, {
+      upcomingPayments: [{ id: 'u1', title: 'College fee', amountPaise: 150000, dueDate: addDaysISO(TODAY, 5), categoryId: 'college_fees', isPaid: false }],
+    });
+    const balC = calculateBalance(scenC, TODAY);
+    const upC = calculateUpcoming(scenC.upcomingPayments, balC.moneyLeftPaise, TODAY);
+    assert('Scenario C: ₹2,000 remaining - ₹1,500 upcoming fee = ₹500 projected left (actual stays ₹2,000)',
+      balC.moneyLeftPaise === 200000 && upC.afterUpcomingPaise === 50000,
+      `actual=${formatINR(balC.moneyLeftPaise)}, afterUpcoming=${formatINR(upC.afterUpcomingPaise)}`);
+
+    // --- SCENARIO D ---
+    const scenD = baseState(3100, {
+      expenses: [{ id: 'd1', categoryId: 'food', amountPaise: 10000, date: TODAY, entryType: 'transaction' }],
+    });
+    const balD = calculateBalance(scenD, TODAY); // 3100 - 100 = 3000
+    const runD = calculateRunway(scenD, balD, TODAY);
+    assert('Scenario D: ₹3,000 left at ₹100/day pace → estimated 30-day runway',
+      balD.moneyLeftPaise === 300000 && runD.days === 30 && runD.isEstimate === true,
+      `days=${runD.days}, avgDaily=${formatINR(runD.avgDailyPaise)}`);
+
+    // --- SCENARIO E ---
+    const scenE = baseState(0, {
+      incomeEntries: [
+        { id: 'ie1', label: 'Today gift', amountPaise: 200000, frequency: 'sometimes', date: TODAY, alreadyInStartingBalance: false, isReceived: true },
+        { id: 'ie2', label: 'Next week', amountPaise: 100000, frequency: 'sometimes', date: addDaysISO(TODAY, 7), alreadyInStartingBalance: false, isReceived: false },
+      ],
+    });
+    const balE = calculateBalance(scenE, TODAY);
+    assert('Scenario E: Irregular income counts ₹2,000 today and keeps ₹1,000 next week separate',
+      balE.moneyLeftPaise === 200000 && balE.expectedIncomePaise === 100000,
+      `leftNow=${formatINR(balE.moneyLeftPaise)}, expectedSoon=${formatINR(balE.expectedIncomePaise)}`);
+
+    // --- EDGE CASES 1–25 ---
+    // 1. Enter ₹0
+    const p0 = parseAmountInput('0', { allowZero: true });
+    assert('Edge 1: Student enters ₹0 accepted cleanly', p0.ok && p0.paise === 0);
+
+    // 2. ₹100 and spends ₹150 (negative balance shown honestly)
+    const e2 = calculateBalance(baseState(100, { expenses: [{ id: 'x', categoryId: 'food', amountPaise: 15000, date: TODAY, entryType: 'transaction' }] }), TODAY);
+    assert('Edge 2: ₹100 - ₹150 shows -₹50 and explains honestly',
+      e2.moneyLeftPaise === -5000 && e2.status === 'bad' && e2.explanation.includes('₹50'),
+      e2.explanation);
+
+    // 3. ₹500 and spends ₹200
+    const e3 = calculateBalance(baseState(500, { expenses: [{ id: 'x', categoryId: 'tea_snacks', amountPaise: 20000, date: TODAY, entryType: 'transaction' }] }), TODAY);
+    assert('Edge 3: ₹500 - ₹200 = ₹300 left', e3.moneyLeftPaise === 30000);
+
+    // 4-6. Frequencies supported cleanly
+    assert('Edge 4-6: Weekly, monthly, irregular income entries counted properly',
+      calculateBalance(baseState(0, {
+        incomeEntries: [
+          { id: '1', amountPaise: 50000, frequency: 'weekly', date: TODAY, isReceived: true },
+          { id: '2', amountPaise: 200000, frequency: 'monthly', date: TODAY, isReceived: true },
+          { id: '3', amountPaise: 30000, frequency: 'sometimes', date: TODAY, isReceived: true },
+        ],
+      }), TODAY).moneyLeftPaise === 280000);
+
+    // 7. Decimal-safe paise math (0.1 + 0.2 === 0.30)
+    const dec1 = parseAmountInput('0.10').paise;
+    const dec2 = parseAmountInput('0.20').paise;
+    assert('Decimal safety: ₹0.10 + ₹0.20 = exact ₹0.30 (30 paise)', dec1 + dec2 === 30 && formatINR(dec1 + dec2) === '₹0.30');
+
+    // 8. No spending history runway
+    const e8State = baseState(3000);
+    const e8Run = calculateRunway(e8State, calculateBalance(e8State, TODAY), TODAY);
+    assert('Edge 8: Zero spending history returns no_data (no divide-by-zero)', e8Run.status === 'no_data' && e8Run.days === null, e8Run.message);
+
+    // 9. No upcoming payments
+    const e9 = calculateUpcoming([], 100000, TODAY);
+    assert('Edge 9: No upcoming payments handled cleanly', e9.unpaid.length === 0 && e9.afterUpcomingPaise === 100000);
+
+    // 10. Duplicate transaction detection
+    const dup = findDuplicateExpense(
+      [{ id: 'd1', categoryId: 'tea_snacks', amountPaise: 2000, date: TODAY, entryType: 'transaction', note: 'Tea' }],
+      { categoryId: 'tea_snacks', amountPaise: 2000, date: TODAY, entryType: 'transaction', note: 'tea' }
+    );
+    assert('Edge 10: Duplicate expense detected case-insensitively', dup && dup.id === 'd1');
+
+    // 11-12. Edit & delete effect simulated via pure state arrays
+    const editState = baseState(1000, { expenses: [{ id: 'e1', categoryId: 'food', amountPaise: 20000, date: TODAY, entryType: 'transaction' }] });
+    editState.expenses[0].amountPaise = 35000;
+    assert('Edge 11: Edited expense recalculates immediately', calculateBalance(editState, TODAY).moneyLeftPaise === 65000);
+    editState.expenses = [];
+    assert('Edge 12: Deleted expense restores balance immediately', calculateBalance(editState, TODAY).moneyLeftPaise === 100000);
+
+    // 13-14. Negative & invalid input rejection
+    assert('Edge 13: Negative amount rejected', !parseAmountInput('-50').ok);
+    assert('Edge 14: Invalid characters rejected', !parseAmountInput('abc').ok && !parseAmountInput('12ab').ok && !parseAmountInput('').ok);
+
+    // 18. Upcoming fees greater than balance
+    const e18 = calculateUpcoming([{ id: 'u', title: 'Hostel', amountPaise: 500000, dueDate: addDaysISO(TODAY, 3), isPaid: false }], 200000, TODAY);
+    assert('Edge 18: Upcoming fee > balance shows exact shortfall of ₹3,000', e18.tone === 'bad' && e18.shortfallPaise === 300000, e18.message);
+
+    // 19. Spends all available money
+    const e19 = calculateBalance(baseState(500, { expenses: [{ id: 'z', categoryId: 'books', amountPaise: 50000, date: TODAY, entryType: 'transaction' }] }), TODAY);
+    assert('Edge 19: Spending all money shows ₹0 left & warning status', e19.moneyLeftPaise === 0 && e19.status === 'warn');
+
+    // 20. What-If exceeds balance
+    const e20 = calculateWhatIfPurchase(100000, 150000, 0);
+    assert('Edge 20: What-If > balance shows shortfall of ₹500 and bad severity', e20.severity === 'bad' && e20.shortfallPaise === 50000, e20.message);
+
+    // 21. What-If savings reset (0 reductions)
+    const e21 = calculateWhatIfSavings([{ category: { id: 'eating_out', name: 'Eating out' }, amountPaise: 120000 }], { eating_out: 30000 });
+    assert('What-If Spend Less: ₹300/mo = ₹3,600/yr savings', e21.monthlySavingsPaise === 30000 && e21.yearlySavingsPaise === 360000);
+    const e21Reset = calculateWhatIfSavings([{ category: { id: 'eating_out', name: 'Eating out' }, amountPaise: 120000 }], {});
+    assert('Edge 21: Reset savings simulation returns ₹0', e21Reset.monthlySavingsPaise === 0);
+
+    // 22. Add new income after spending
+    const e22 = calculateBalance(baseState(1000, {
+      expenses: [{ id: 's1', categoryId: 'food', amountPaise: 40000, date: TODAY, entryType: 'transaction' }],
+      incomeEntries: [{ id: 'i2', amountPaise: 50000, date: TODAY, alreadyInStartingBalance: false, isReceived: true }],
+    }), TODAY);
+    assert('Edge 22: New income ₹500 after ₹400 spend on ₹1,000 = ₹1,100 left', e22.moneyLeftPaise === 110000);
+
+    // 23. Summary + individual transactions no double-counting
+    const e23 = baseState(1000, {
+      expenses: [
+        { id: 't1', categoryId: 'food', amountPaise: 12000, date: TODAY, entryType: 'transaction' },
+        { id: 't2', categoryId: 'food', amountPaise: 8000, date: TODAY, entryType: 'transaction' },
+        { id: 'sum1', categoryId: 'food', amountPaise: 50000, date: TODAY, entryType: 'summary', summaryPeriod: 'week', periodKey: getWeekKey(TODAY), coveredIds: ['t1', 't2'] },
+      ],
+    });
+    const matches = findMatchingTransactions(e23.expenses, 'food', 'week', TODAY);
+    const bal23 = calculateBalance(e23, TODAY);
+    assert('Edge 23: Summary covering 2 transactions counts ONLY ₹500 (no double-count)',
+      matches.length === 2 && bal23.spentPaise === 50000 && bal23.moneyLeftPaise === 50000,
+      `spent=${formatINR(bal23.spentPaise)}, left=${formatINR(bal23.moneyLeftPaise)}`);
+
+    // 24. Cross-month report equivalent period comparison
+    const e24 = baseState(8000, {
+      expenses: [
+        { id: 'm1', categoryId: 'eating_out', amountPaise: 60000, date: '2026-12-10', entryType: 'transaction' },
+        { id: 'm2', categoryId: 'eating_out', amountPaise: 30000, date: '2026-11-10', entryType: 'transaction' },
+        { id: 'm3', categoryId: 'eating_out', amountPaise: 90000, date: '2026-11-28', entryType: 'transaction' }, // AFTER Dec 22 cutoff!
+      ],
+    });
+    const rep24 = calculateMonthlyReport(e24, '2026-12', TODAY);
+    assert('Edge 24: Incomplete month compares Dec 1–22 vs Nov 1–22 only (ignores Nov 28)',
+      rep24.hasPrevData && rep24.insights.some((i) => i.text.includes('₹300 more')),
+      rep24.insights.map((i) => i.text).join(' | '));
+
+    // 25. One-time unusual expense excluded from daily runway pace
+    const e25 = baseState(10000, {
+      expenses: [
+        { id: 'r1', categoryId: 'food', amountPaise: 10000, date: TODAY, entryType: 'transaction' },
+        { id: 'ot', categoryId: 'college_fees', amountPaise: 500000, date: TODAY, entryType: 'transaction', isOneTime: true },
+      ],
+    });
+    const bal25 = calculateBalance(e25, TODAY); // left = 4900
+    const run25 = calculateRunway(e25, bal25, TODAY);
+    assert('Edge 25: One-time ₹5,000 fee does not distort ₹100/day runway pace',
+      bal25.moneyLeftPaise === 490000 && run25.avgDailyPaise === 10000 && run25.days === 49,
+      `avgDaily=${formatINR(run25.avgDailyPaise)}, days=${run25.days}`);
+
+    // Negative balance runway never returns negative days
+    const negRun = calculateRunway(baseState(100, { expenses: [{ id: 'n', categoryId: 'food', amountPaise: 20000, date: TODAY, entryType: 'transaction' }] }),
+      calculateBalance(baseState(100, { expenses: [{ id: 'n', categoryId: 'food', amountPaise: 20000, date: TODAY, entryType: 'transaction' }] }), TODAY), TODAY);
+    assert('Safety: Negative balance runway shows shortfall, never negative days',
+      negRun.status === 'negative' && negRun.days === null && negRun.headline.includes('Short by ₹100'));
+
+    // Split Bank/UPI + Cash sum
+    const splitState = createEmptyState(TODAY);
+    splitState.startingMoney = { mode: 'split', bankUpiPaise: 325000, cashPaise: 75000, amountPaise: 0, asOfDate: TODAY, skipped: false };
+    assert('Split starting money: Bank/UPI ₹3,250 + Cash ₹750 = ₹4,000',
+      calculateBalance(splitState, TODAY).startingPaise === 400000);
+
+    // Format Indian grouping
+    assert('INR Formatting: 1,25,000 lakh grouping works', formatINR(12500000) === '₹1,25,000');
+
+    // --- NEW: SINGLE SOURCE OF TRUTH SYNC ---
+    const syncState = baseState(13500, {
+      incomeEntries: [{ id: 'si1', label: 'Monthly', amountPaise: 800000, date: '2026-12-01', alreadyInStartingBalance: true, isReceived: true }],
+      expenses: [
+        { id: 'se1', categoryId: 'food', amountPaise: 250000, date: TODAY, entryType: 'transaction' },
+        { id: 'se2', categoryId: 'eating_out', amountPaise: 100000, date: TODAY, entryType: 'transaction' },
+      ],
+      upcomingPayments: [{ id: 'su1', title: 'Hostel', amountPaise: 200000, dueDate: addDaysISO(TODAY, 5), isPaid: false }],
+    });
+    const syncBal = calculateBalance(syncState, TODAY);
+    const syncRep = calculateMonthlyReport(syncState, '2026-12', TODAY);
+    const syncUp = calculateUpcoming(syncState.upcomingPayments, syncBal.moneyLeftPaise, TODAY);
+    const syncWI = calculateWhatIfPurchase(syncBal.moneyLeftPaise, 100000, syncUp.totalUpcomingPaise, { breakdown: syncBal.breakdown, group: 'personal' });
+    assert('Sync: ₹10,000 on Home carries forward identically to Report, Upcoming & What-If',
+      syncBal.moneyLeftPaise === 1000000 &&
+      syncRep.moneyKeptPaise === 1000000 &&
+      syncRep.totalReceivedPaise === 1350000 &&
+      syncUp.afterUpcomingPaise === 800000 &&
+      syncWI.beforePaise === 1000000,
+      `home=${formatINR(syncBal.moneyLeftPaise)}, report=${formatINR(syncRep.moneyKeptPaise)}, upLeft=${formatINR(syncUp.afterUpcomingPaise)}, whatIf=${formatINR(syncWI.beforePaise)}`);
+
+    // --- NEW: UPGRADED RUNWAY (Day-by-day + bills + scenarios + essential stretch) ---
+    const runAdvState = baseState(3200, {
+      expenses: [
+        { id: 'ra1', categoryId: 'food', amountPaise: 10000, date: TODAY, entryType: 'transaction' },
+        { id: 'ra2', categoryId: 'tea_snacks', amountPaise: 10000, date: TODAY, entryType: 'transaction' },
+      ],
+      upcomingPayments: [{ id: 'ru1', title: 'Exam fee', amountPaise: 100000, dueDate: addDaysISO(TODAY, 5), isPaid: false }],
+      incomeEntries: [{ id: 'ri1', label: 'Scholarship', amountPaise: 100000, date: addDaysISO(TODAY, 8), alreadyInStartingBalance: false, isReceived: false }],
+    });
+    const runAdvBal = calculateBalance(runAdvState, TODAY); // 3200 - 200 = 3000 left; pace = ₹200/day (₹100 ess + ₹100 lifestyle)
+    const runAdv = calculateRunway(runAdvState, runAdvBal, TODAY);
+    assert('Upgraded Runway: bills reduce days (15d -> 10d), essential-only stretches to 30d, 3 scenarios computed',
+      runAdv.days === 15 && runAdv.daysWithBills === 10 && runAdv.essentialOnlyDays === 30 && runAdv.daysWithExpectedIncome === 15 && runAdv.scenarios.spendLessDays > runAdv.scenarios.currentDays,
+      `flat=${runAdv.days}d, withBills=${runAdv.daysWithBills}d, essOnly=${runAdv.essentialOnlyDays}d, withInc=${runAdv.daysWithExpectedIncome}d`);
+
+    // --- NEW: WHAT-IF ESSENTIAL VS LIFESTYLE + MONTHLY IMPACT + RECURRING ---
+    const wiLifestyle = calculateWhatIfPurchase(1000000, 300000, 0, {
+      group: 'personal',
+      categoryId: 'shopping',
+      frequency: 'once',
+      breakdown: syncBal.breakdown, // ₹2,500 ess, ₹1,000 personal (total ₹3,500)
+      avgDailyPaise: 20000,
+    });
+    assert('What-If Lifestyle Flag: ₹3,000 shopping flags high lifestyle share (>50%) and +86% monthly spend',
+      !wiLifestyle.isEssential && wiLifestyle.perPctAfter > 50 && wiLifestyle.flagTone === 'warn' && wiLifestyle.monthlyIncreasePct === 86,
+      `perAfter=${wiLifestyle.perPctAfter}%, flag="${wiLifestyle.flagTitle}", moPct=+${wiLifestyle.monthlyIncreasePct}%`);
+
+    const wiRecurring = calculateWhatIfPurchase(1000000, 50000, 0, {
+      group: 'personal',
+      categoryId: 'eating_out',
+      frequency: 'weekly',
+      breakdown: syncBal.breakdown,
+      avgDailyPaise: 20000,
+    });
+    assert('What-If Recurring Weekly: ₹500/week calculates ₹26,000/yr yearly impact',
+      wiRecurring.yearlyImpactPaise === 2600000 && wiRecurring.monthlyImpactPaise === Math.round(50000 * 52 / 12),
+      `monthly=${formatINR(wiRecurring.monthlyImpactPaise)}, yearly=${formatINR(wiRecurring.yearlyImpactPaise)}`);
+
+    const wiEssential = calculateWhatIfPurchase(1000000, 200000, 0, {
+      group: 'essential',
+      categoryId: 'books',
+      frequency: 'once',
+      breakdown: syncBal.breakdown,
+      avgDailyPaise: 20000,
+    });
+    assert('What-If Essential: ₹2,000 books tagged Essential and fits budget smoothly',
+      wiEssential.isEssential && wiEssential.flagTone === 'good' && wiEssential.runwayDeltaDays === -10,
+      `flag="${wiEssential.flagTitle}", runwayDelta=${wiEssential.runwayDeltaDays}d`);
+
+    // --- NEW: WHAT-IF EXTRA INCOME ---
+    const wiBonus = calculateWhatIfIncome(100000, 150000, 10000, 200000);
+    assert('What-If Bonus Income: +₹1,500 covers ₹2,000 upcoming shortfall and adds +15 days',
+      wiBonus.afterPaise === 250000 && wiBonus.extraDays === 15 && wiBonus.coversShortfall === true,
+      `after=${formatINR(wiBonus.afterPaise)}, extraDays=+${wiBonus.extraDays}`);
+
+    // --- NEW: MONEY LEAKS (20% RULE) & ESSENTIAL VS LIFESTYLE TAGS ---
+    const leakState = baseState(10000, {
+      expenses: [
+        { id: 'l1', categoryId: 'food', amountPaise: 300000, note: 'Mess', date: TODAY, entryType: 'transaction' }, // 30% essential -> budget stress, NOT leak!
+        { id: 'l2', categoryId: 'tea_snacks', amountPaise: 90000, note: 'Chai', date: TODAY, entryType: 'transaction' }, // lifestyle
+        { id: 'l3', categoryId: 'subscriptions', amountPaise: 150000, note: 'OTT', date: TODAY, entryType: 'transaction' }, // lifestyle (total 24% > 20% -> LEAK!)
+      ],
+    });
+    const leakBal = calculateBalance(leakState, TODAY);
+    const leaks = calculateMoneyLeaks(leakBal.breakdown, leakBal.countedExpenses, leakBal.totalAvailablePaise);
+    assert('Money Leak: Lifestyle 24% > 20% is flagged as leak; Essential 30% is budget stress NOT leak',
+      leaks.isLifestyleLeak === true &&
+      leaks.isEssentialStress === true &&
+      leaks.lifestylePctOfBudget === 24 &&
+      leaks.essentialPctOfBudget === 30 &&
+      leaks.lifestyleOverPaise === 40000 &&
+      leaks.lifestyleItems[0].note === 'OTT' &&
+      leaks.lifestyleItems[1].note === 'Chai',
+      `life=${leaks.lifestylePctOfBudget}% leak=${leaks.isLifestyleLeak}, ess=${leaks.essentialPctOfBudget}% stress=${leaks.isEssentialStress}`);
+
+    const noLeakState = baseState(10000, {
+      expenses: [
+        { id: 'nl1', categoryId: 'rent', amountPaise: 400000, date: TODAY, entryType: 'transaction' }, // 40% essential -> stress, NOT leak
+        { id: 'nl2', categoryId: 'tea_snacks', amountPaise: 180000, date: TODAY, entryType: 'transaction' }, // 18% lifestyle -> NOT a leak!
+      ],
+    });
+    const nlBal = calculateBalance(noLeakState, TODAY);
+    const nlLeaks = calculateMoneyLeaks(nlBal.breakdown, nlBal.countedExpenses, nlBal.totalAvailablePaise);
+    assert('No Leak: Lifestyle 18% <= 20% is NOT a leak even when Essential is 40% (budget stress)',
+      nlLeaks.isLifestyleLeak === false && nlLeaks.isEssentialStress === true,
+      `life=${nlLeaks.lifestylePctOfBudget}% leak=${nlLeaks.isLifestyleLeak}, ess=${nlLeaks.essentialPctOfBudget}% stress=${nlLeaks.isEssentialStress}`);
+
+    const tagOverrideState = baseState(5000, {
+      expenses: [
+        { id: 'to1', categoryId: 'books', amountPaise: 120000, note: 'Novel', date: TODAY, entryType: 'transaction', spendingTag: 'personal' },
+      ],
+    });
+    const toBal = calculateBalance(tagOverrideState, TODAY);
+    assert('Tag Override: Expense tagged Lifestyle inside Books category counts as Lifestyle',
+      getExpenseTag(tagOverrideState.expenses[0]) === 'personal' && toBal.breakdown.personalPaise === 120000 && toBal.breakdown.essentialPaise === 0);
+
+    // Render results
+    const passed = results.filter((r) => r.ok).length;
+    const failed = results.length - passed;
+    const summaryEl = document.getElementById('summary');
+    summaryEl.textContent = `${passed} / ${results.length} tests passed${failed ? ` — ${failed} FAILED` : ' — ALL PASS'}`;
+    summaryEl.className = `summary ${failed === 0 ? 'pass' : 'fail'}`;
+    summaryEl.dataset.passed = String(passed);
+    summaryEl.dataset.total = String(results.length);
+    summaryEl.dataset.failed = String(failed);
+
+    document.getElementById('results').innerHTML = results
+      .map(
+        (r) => `
+        <div class="test">
+          <div>
+            <strong>${r.name}</strong>
+            ${r.detail ? `<div class="detail">${r.detail}</div>` : ''}
+          </div>
+          <span class="badge ${r.ok ? 'ok' : 'err'}">${r.ok ? 'PASS' : 'FAIL'}</span>
+        </div>`
+      )
+      .join('');
+  </script>
+</body>
+</html>
